@@ -57,7 +57,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        check: [composer-validate, composer-audit, phpstan, phpat, dep-analyse, cs-check, rector-check, prod-di-validate]
+        check: [composer-validate, composer-audit, phpstan-phpat, dep-analyse, cs-check, rector-check, prod-di-validate]
     needs: ci-php-image
     runs-on: ubuntu-latest
     permissions: { contents: read, packages: read }
@@ -73,8 +73,17 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - run: make ci-pull-php COMPOSE_PROJECT_NAME="$COMPOSE_PROJECT_NAME"
-      - run: make ci-up-php COMPOSE_PROJECT_NAME="$COMPOSE_PROJECT_NAME"
-      - run: make ${{ matrix.check }} COMPOSE_PROJECT_NAME="$COMPOSE_PROJECT_NAME"
+      - id: php-ready
+        run: make ci-up-php COMPOSE_PROJECT_NAME="$COMPOSE_PROJECT_NAME"
+      - name: Run ${{ matrix.check }}
+        if: matrix.check != 'phpstan-phpat'
+        run: make ${{ matrix.check }} COMPOSE_PROJECT_NAME="$COMPOSE_PROJECT_NAME"
+      - name: Run phpat
+        if: ${{ !cancelled() && steps.php-ready.outcome == 'success' && matrix.check == 'phpstan-phpat' }}
+        run: make phpat COMPOSE_PROJECT_NAME="$COMPOSE_PROJECT_NAME"
+      - name: Run phpstan
+        if: ${{ !cancelled() && steps.php-ready.outcome == 'success' && matrix.check == 'phpstan-phpat' }}
+        run: make phpstan COMPOSE_PROJECT_NAME="$COMPOSE_PROJECT_NAME"
       - if: failure()
         run: docker compose logs --no-color php
       - if: always()
