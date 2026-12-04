@@ -20,7 +20,67 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  pr-ci-coverage:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {contents: read, actions: read, checks: read, pull-requests: read}
+    outputs:
+      reusable: ${{ steps.find.outputs.reusable }}
+    steps:
+      - name: Find successful PR CI for this tree
+        id: find
+        continue-on-error: true
+        uses: actions/github-script@v8
+        with:
+          script: |
+            const repo = context.repo;
+            const sha = context.sha;
+            const {data: commit} = await github.rest.repos.getCommit({...repo, ref: sha});
+            const parent = commit.parents[0]?.sha;
+            if (!parent) return;
+            async function githubTree(ref) {
+              const {data} = await github.rest.git.getTree({...repo, tree_sha: ref});
+              return data.tree.find(entry => entry.path === '.github' && entry.type === 'tree')?.sha;
+            }
+            // Require the CI workflow and local actions already trusted on main.
+            const {data: base} = await github.rest.repos.getCommit({...repo, ref: parent});
+            const trusted = await githubTree(base.commit.tree.sha);
+            if (!trusted || trusted !== await githubTree(commit.commit.tree.sha)) return;
+            const prs = await github.paginate(github.rest.repos.listPullRequestsAssociatedWithCommit, {
+              ...repo, commit_sha: sha,
+            });
+            const pr = prs.find(p => p.merged_at && p.merge_commit_sha === sha && p.base.ref === 'main');
+            const repository = `${repo.owner}/${repo.repo}`;
+            if (!pr || pr.head.repo?.full_name !== repository) return;
+            const {data: head} = await github.rest.repos.getCommit({...repo, ref: pr.head.sha});
+            if (trusted !== await githubTree(head.commit.tree.sha)) return;
+            const runs = await github.paginate(github.rest.actions.listWorkflowRuns, {
+              ...repo, workflow_id: 'ci.yml', event: 'pull_request', head_sha: pr.head.sha,
+            });
+            const expected = `${pr.number}:${commit.commit.tree.sha}`;
+            for (const run of runs) {
+              if (run.conclusion !== 'success' || run.head_repository?.full_name !== repository) continue;
+              const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRunAttempt, {
+                ...repo, run_id: run.id, attempt_number: run.run_attempt,
+              });
+              const evidence = jobs.find(job => job.name === 'CI PHP image' && job.conclusion === 'success');
+              if (!evidence) continue;
+              const annotations = await github.paginate(github.rest.checks.listAnnotations, {
+                ...repo, check_run_id: evidence.id,
+              });
+              if (!annotations.some(a => a.annotation_level === 'notice' &&
+                  a.title === 'Checked PR tree' && a.message === expected)) continue;
+              const {data: current} = await github.rest.actions.getWorkflowRun({...repo, run_id: run.id});
+              if (current.conclusion !== 'success' || current.run_attempt !== run.run_attempt) continue;
+              core.notice(`Reusing PR CI ${run.id}, attempt ${run.run_attempt}, for #${pr.number}`);
+              core.setOutput('reusable', 'true');
+              return;
+            }
+
   ci-php-image:
+    if: ${{ !cancelled() && (needs.pr-ci-coverage.result == 'success' || needs.pr-ci-coverage.result == 'skipped') && needs.pr-ci-coverage.outputs.reusable != 'true' }}
+    needs: pr-ci-coverage
     # Emergency PHP source rebuilds need headroom for compile, dependencies and cache export.
     timeout-minutes: 40
     name: CI PHP image
@@ -28,6 +88,13 @@ jobs:
     permissions: { contents: read, packages: write }
     steps:
       - uses: actions/checkout@v6
+      - name: Record checked PR tree
+        if: github.event_name == 'pull_request'
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          tree=$(git rev-parse 'HEAD^{tree}')
+          echo "::notice title=Checked PR tree::${PR_NUMBER}:${tree}"
       - uses: ./.github/actions/setup-ci-builder
       - uses: docker/login-action@v4
         with:
@@ -52,6 +119,7 @@ jobs:
           cache-to: ${{ github.event_name != 'pull_request' && format('type=registry,ref=ghcr.io/{0}-php-ci:buildcache,mode=max', github.repository) || '' }}
 
   backend-quality:
+    if: ${{ !cancelled() && needs.ci-php-image.result == 'success' }}
     timeout-minutes: 10
     name: Backend quality (${{ matrix.check }})
     strategy:
@@ -81,6 +149,7 @@ jobs:
         run: make ci-down COMPOSE_PROJECT_NAME="$COMPOSE_PROJECT_NAME"
 
   backend-tests:
+    if: ${{ !cancelled() && needs.ci-php-image.result == 'success' }}
     timeout-minutes: 10
     name: Backend tests
     needs: ci-php-image
@@ -106,6 +175,8 @@ jobs:
         run: make ci-down COMPOSE_PROJECT_NAME="$COMPOSE_PROJECT_NAME"
 
   frontend-quality:
+    if: ${{ !cancelled() && (needs.pr-ci-coverage.result == 'success' || needs.pr-ci-coverage.result == 'skipped') && needs.pr-ci-coverage.outputs.reusable != 'true' }}
+    needs: pr-ci-coverage
     timeout-minutes: 10
     name: Frontend quality
     runs-on: ubuntu-latest
@@ -120,6 +191,8 @@ jobs:
       - run: make frontend-ci-quality
 
   infrastructure-quality:
+    if: ${{ !cancelled() && (needs.pr-ci-coverage.result == 'success' || needs.pr-ci-coverage.result == 'skipped') && needs.pr-ci-coverage.outputs.reusable != 'true' }}
+    needs: pr-ci-coverage
     timeout-minutes: 10
     name: Infrastructure quality
     runs-on: ubuntu-latest
