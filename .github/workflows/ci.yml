@@ -107,6 +107,7 @@ jobs:
           cache-to: ${{ github.event_name != 'pull_request' && format('type=registry,ref=ghcr.io/{0}-php-ci:buildcache,mode=max', github.repository) || '' }}
 
   backend-quality:
+    if: ${{ !cancelled() && needs.ci-php-image.result == 'success' }}
     timeout-minutes: 10
     name: Backend quality (${{ matrix.check }})
     strategy:
@@ -136,6 +137,7 @@ jobs:
         run: make ci-down COMPOSE_PROJECT_NAME="$COMPOSE_PROJECT_NAME"
 
   backend-tests:
+    if: ${{ !cancelled() && needs.ci-php-image.result == 'success' }}
     timeout-minutes: 10
     name: Backend tests
     needs: ci-php-image
