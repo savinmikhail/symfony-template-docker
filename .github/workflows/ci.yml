@@ -53,6 +53,8 @@ jobs:
             const pr = prs.find(p => p.merged_at && p.merge_commit_sha === sha && p.base.ref === 'main');
             const repository = `${repo.owner}/${repo.repo}`;
             if (!pr || pr.head.repo?.full_name !== repository) return;
+            const {data: head} = await github.rest.repos.getCommit({...repo, ref: pr.head.sha});
+            if (trusted !== await githubTree(head.commit.tree.sha)) return;
             const runs = await github.paginate(github.rest.actions.listWorkflowRuns, {
               ...repo, workflow_id: 'ci.yml', event: 'pull_request', head_sha: pr.head.sha,
             });
