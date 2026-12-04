@@ -57,7 +57,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        check: [composer-validate, composer-audit, phpstan, phpat, dep-analyse, cs-check, rector-check, prod-di-validate]
+        check: [phpstan, phpat, cs-check, rector-check, quick-checks]
     needs: ci-php-image
     runs-on: ubuntu-latest
     permissions: { contents: read, packages: read }
@@ -73,8 +73,23 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - run: make ci-pull-php COMPOSE_PROJECT_NAME="$COMPOSE_PROJECT_NAME"
-      - run: make ci-up-php COMPOSE_PROJECT_NAME="$COMPOSE_PROJECT_NAME"
-      - run: make ${{ matrix.check }} COMPOSE_PROJECT_NAME="$COMPOSE_PROJECT_NAME"
+      - id: quick-checks-setup
+        run: make ci-up-php COMPOSE_PROJECT_NAME="$COMPOSE_PROJECT_NAME"
+      - name: Run ${{ matrix.check }}
+        if: matrix.check != 'quick-checks'
+        run: make ${{ matrix.check }} COMPOSE_PROJECT_NAME="$COMPOSE_PROJECT_NAME"
+      - name: Run composer-validate
+        if: ${{ !cancelled() && steps.quick-checks-setup.outcome == 'success' && matrix.check == 'quick-checks' }}
+        run: make composer-validate COMPOSE_PROJECT_NAME="$COMPOSE_PROJECT_NAME"
+      - name: Run composer-audit
+        if: ${{ !cancelled() && steps.quick-checks-setup.outcome == 'success' && matrix.check == 'quick-checks' }}
+        run: make composer-audit COMPOSE_PROJECT_NAME="$COMPOSE_PROJECT_NAME"
+      - name: Run dep-analyse
+        if: ${{ !cancelled() && steps.quick-checks-setup.outcome == 'success' && matrix.check == 'quick-checks' }}
+        run: make dep-analyse COMPOSE_PROJECT_NAME="$COMPOSE_PROJECT_NAME"
+      - name: Run prod-di-validate
+        if: ${{ !cancelled() && steps.quick-checks-setup.outcome == 'success' && matrix.check == 'quick-checks' }}
+        run: make prod-di-validate COMPOSE_PROJECT_NAME="$COMPOSE_PROJECT_NAME"
       - if: failure()
         run: docker compose logs --no-color php
       - if: always()
