@@ -37,6 +37,16 @@ jobs:
             const repo = context.repo;
             const sha = context.sha;
             const {data: commit} = await github.rest.repos.getCommit({...repo, ref: sha});
+            const parent = commit.parents[0]?.sha;
+            if (!parent) return;
+            async function githubTree(ref) {
+              const {data} = await github.rest.git.getTree({...repo, tree_sha: ref});
+              return data.tree.find(entry => entry.path === '.github' && entry.type === 'tree')?.sha;
+            }
+            // Require the CI workflow and local actions already trusted on main.
+            const {data: base} = await github.rest.repos.getCommit({...repo, ref: parent});
+            const trusted = await githubTree(base.commit.tree.sha);
+            if (!trusted || trusted !== await githubTree(commit.commit.tree.sha)) return;
             const prs = await github.paginate(github.rest.repos.listPullRequestsAssociatedWithCommit, {
               ...repo, commit_sha: sha,
             });
